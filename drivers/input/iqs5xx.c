@@ -28,7 +28,7 @@ LOG_MODULE_REGISTER(iqs5xx, CONFIG_INPUT_LOG_LEVEL);
  * landing) on fast power cycles where the comm window timing is unfavorable.
  */
 #define IQS5XX_I2C_RETRIES 10
-#define IQS5XX_I2C_RETRY_BACKOFF_US 250
+#define IQS5XX_I2C_RETRY_BACKOFF_US 350
 #define IQS5XX_POINTER_BURST_SIZE 9
 #define IQS5XX_THREE_FINGER_BURST_SIZE 27
 #define IQS5XX_THREE_FINGER_SWIPE_LEFT_CODE INPUT_BTN_3
@@ -37,7 +37,7 @@ LOG_MODULE_REGISTER(iqs5xx, CONFIG_INPUT_LOG_LEVEL);
 #define IQS5XX_THREE_FINGER_SWIPE_DOWN_CODE INPUT_BTN_6
 #define IQS5XX_THREE_FINGER_TAP_CODE MIDDLE_BUTTON_CODE
 #define IQS5XX_THREE_FINGER_TAP_MAX_MS 250
-#define IQS5XX_THREE_FINGER_TAP_MAX_TRAVEL_PERCENT 6
+#define IQS5XX_THREE_FINGER_TAP_MAX_TRAVEL_PERCENT 10
 
 static int iqs5xx_i2c_write_with_retry(const struct device *dev,
                                        const uint8_t *buf, size_t len) {
