@@ -1,4 +1,14 @@
 properties:
+
+  zoom:
+    type: boolean
+    description: Enable two-finger pinch-to-zoom gesture.
+
+  zoom-sensitivity:
+    type: int
+    default: 100
+    description: Zoom sensitivity scaling percentage.
+    
   rdy-gpios:
     type: phandle-array
     description: "Data Ready pin for the Azoteq IQS5xx trackpad"
