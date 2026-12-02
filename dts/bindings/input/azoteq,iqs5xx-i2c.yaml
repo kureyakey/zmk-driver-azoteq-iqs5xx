@@ -9,3 +9,11 @@ properties:
   three-finger-tap:
     type: boolean
     description: Enable software-detected three-finger tap gesture.
+
+  three-finger-swipe-vertical:
+    type: boolean
+    description: Enable vertical three-finger swipe gesture detection.
+
+  three-finger-swipe-invert-y:
+    type: boolean
+    description: Invert vertical direction for three-finger swipe gesture.
