@@ -12,7 +12,7 @@
 #define IQS5XX_STATIONARY_THRESH 0x0672
 
 /* Active mode report rate (uint16, ms). Chip default 10 = 100Hz. Lowering
- * to 5-7 ms gives 140-200Hz for smoother tracking under fast motion. */
+- to 5-7 ms gives 140-200Hz for smoother tracking under fast motion. */
 #define IQS5XX_REPORT_RATE_ACTIVE 0x057A
 
 #define IQS5XX_X_RESOLUTION 0x066E
@@ -131,6 +131,7 @@ struct iqs5xx_config {
     bool three_finger_swipe;
     bool three_finger_swipe_invert_x;
     uint8_t three_finger_swipe_threshold_percent;
+    bool three_finger_tap;
 
     // Scrolling configuration.
     bool scroll;
@@ -166,6 +167,8 @@ struct iqs5xx_data {
     bool active_hold;
     bool three_finger_session_active;
     bool three_finger_swipe_triggered;
+    bool three_finger_tap_candidate;
+    int64_t three_finger_tap_start_ms;
     uint16_t three_finger_start_x;
     uint16_t three_finger_start_y;
     uint16_t x_resolution;
