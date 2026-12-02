@@ -4,3 +4,12 @@ description: |
 compatible: "azoteq,iqs5xx"
 
 include: ["i2c-device.yaml", "azoteq,iqs5xx-common.yaml"]
+
+properties:
+  three-finger-swipe:
+    type: boolean
+    description: Enable three-finger swipe gesture
+
+  three-finger-swipe-threshold-percent:
+    type: int
+    description: Threshold percentage for three-finger swipe detection
