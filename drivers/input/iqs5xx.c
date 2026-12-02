@@ -687,6 +687,8 @@ static int iqs5xx_init(const struct device *dev) {
         .scroll = DT_INST_PROP(n, scroll),                                                         \
         .natural_scroll_x = DT_INST_PROP(n, natural_scroll_x),                                     \
         .natural_scroll_y = DT_INST_PROP(n, natural_scroll_y),                                     \
+        .zoom = DT_INST_PROP_OR(n, zoom, false),                                                   \
+        .zoom_sensitivity = DT_INST_PROP_OR(n, zoom_sensitivity, 100),                             \
         .press_and_hold_time = DT_INST_PROP_OR(n, press_and_hold_time, 250),                       \
         .switch_xy = DT_INST_PROP(n, switch_xy),                                                   \
         .flip_x = DT_INST_PROP(n, flip_x),                                                         \
