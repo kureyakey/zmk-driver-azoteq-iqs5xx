@@ -18,6 +18,56 @@
 
 LOG_MODULE_REGISTER(iqs5xx, CONFIG_INPUT_LOG_LEVEL);
 
+/*
+ * Number of I2C retry attempts and inter-attempt backoff.
+ * Mirrors the Linux kernel iqs5xx driver's pattern (drivers/input/touchscreen/iqs5xx.c
+ * IQS5XX_NUM_RETRIES = 10). Reason from the Linux comment: the IQS5xx chip's
+ * comm-window protocol means the first I2C transaction outside an open window
+ * can fail; the chip then clock-stretches/recovers and accepts the next attempt.
+ * Without retry, isolated NACKs cause silent config failures (e.g. flip-x not
+ * landing) on fast power cycles where the comm window timing is unfavorable.
+ */
+#define IQS5XX_I2C_RETRIES 10
+#define IQS5XX_I2C_RETRY_BACKOFF_US 250
+
+static int iqs5xx_i2c_write_with_retry(const struct device *dev,
+                                       const uint8_t *buf, size_t len) {
+    const struct iqs5xx_config *config = dev->config;
+    int ret;
+    for (int i = 0; i < IQS5XX_I2C_RETRIES; i++) {
+        ret = i2c_write_dt(&config->i2c, buf, len);
+        if (ret == 0) {
+            return 0;
+        }
+        k_usleep(IQS5XX_I2C_RETRY_BACKOFF_US);
+    }
+    return ret;
+}
+
+static int iqs5xx_i2c_write_read_with_retry(const struct device *dev,
+                                            const uint8_t *tx_buf, size_t tx_len,
+                                            uint8_t *rx_buf, size_t rx_len) {
+    const struct iqs5xx_config *config = dev->config;
+    int ret;
+    for (int i = 0; i < IQS5XX_I2C_RETRIES; i++) {
+        ret = i2c_write_read_dt(&config->i2c, tx_buf, tx_len, rx_buf, rx_len);
+        if (ret == 0) {
+            return 0;
+        }
+        k_usleep(IQS5XX_I2C_RETRY_BACKOFF_US);
+    }
+    return ret;
+}
+
+/*
+ * Reads do NOT use retry. Runtime work-handler reads are expected to
+ * occasionally NACK at end-of-comm-window — the driver handles this by
+ * jumping to end_comm and waiting for the next RDY interrupt. Retrying
+ * here would burn ~2.5ms per failed read, saturating the work queue
+ * during chip transient states (e.g. post-fast-power-cycle ATI) and
+ * causing the cursor to stop responding entirely. Single-shot reads
+ * preserve the driver's intended fail-fast behavior.
+ */
 static int iqs5xx_read_reg16(const struct device *dev, uint16_t reg, uint16_t *val) {
     const struct iqs5xx_config *config = dev->config;
     uint8_t buf[2];
@@ -33,13 +83,6 @@ static int iqs5xx_read_reg16(const struct device *dev, uint16_t reg, uint16_t *v
     return 0;
 }
 
-static int iqs5xx_write_reg16(const struct device *dev, uint16_t reg, uint16_t val) {
-    const struct iqs5xx_config *config = dev->config;
-    uint8_t buf[4] = {reg >> 8, reg & 0xFF, val >> 8, val & 0xFF};
-
-    return i2c_write_dt(&config->i2c, buf, sizeof(buf));
-}
-
 static int iqs5xx_read_reg8(const struct device *dev, uint16_t reg, uint8_t *val) {
     const struct iqs5xx_config *config = dev->config;
     uint8_t reg_buf[2] = {reg >> 8, reg & 0xFF};
@@ -47,14 +90,45 @@ static int iqs5xx_read_reg8(const struct device *dev, uint16_t reg, uint8_t *val
     return i2c_write_read_dt(&config->i2c, reg_buf, sizeof(reg_buf), val, 1);
 }
 
-static int iqs5xx_write_reg8(const struct device *dev, uint16_t reg, uint8_t val) {
+/*
+ * Burst read N bytes starting at `reg`. The IQS5xx auto-increments the
+ * register address within a comm window, so a single i2c_write_read_dt
+ * pulls a contiguous block. Used in the work handler to read all per-event
+ * status + relative-coordinate registers in one transaction instead of 6
+ * separate reads — cuts I2C-on-the-wire time substantially and, more
+ * importantly, eliminates per-transaction START/RESTART overhead. Less
+ * time spent in the work handler = fewer coalesced/missed RDY events =
+ * smoother tracking. Single-shot, no retry — same fail-fast philosophy
+ * as the per-register reads.
+ */
+static int iqs5xx_read_burst(const struct device *dev, uint16_t reg, uint8_t *buf, size_t len) {
     const struct iqs5xx_config *config = dev->config;
+    uint8_t reg_buf[2] = {reg >> 8, reg & 0xFF};
+
+    return i2c_write_read_dt(&config->i2c, reg_buf, sizeof(reg_buf), buf, len);
+}
+
+/*
+ * Writes DO use retry. Setup_device writes happen once at init and the
+ * comm-window-timing-NACK they may hit benefits from a few retries to
+ * survive a transient closed window. The wasted time on failure is
+ * absorbed in the one-time init path, not the runtime hot loop.
+ */
+static int iqs5xx_write_reg16(const struct device *dev, uint16_t reg, uint16_t val) {
+    uint8_t buf[4] = {reg >> 8, reg & 0xFF, val >> 8, val & 0xFF};
+
+    return iqs5xx_i2c_write_with_retry(dev, buf, sizeof(buf));
+}
+
+static int iqs5xx_write_reg8(const struct device *dev, uint16_t reg, uint8_t val) {
     uint8_t buf[3] = {reg >> 8, reg & 0xFF, val};
 
-    return i2c_write_dt(&config->i2c, buf, sizeof(buf));
+    return iqs5xx_i2c_write_with_retry(dev, buf, sizeof(buf));
 }
 
 static int iqs5xx_end_comm_window(const struct device *dev) {
+    /* End-comm window deliberately NACKs by chip-protocol design — don't
+     * retry, just send once. Driver callers ignore the return value. */
     const struct iqs5xx_config *config = dev->config;
     uint8_t buf[3] = {IQS5XX_END_COMM_WINDOW >> 8, IQS5XX_END_COMM_WINDOW & 0xFF, 0x00};
 
@@ -82,40 +156,63 @@ static void iqs5xx_work_handler(struct k_work *work) {
     struct iqs5xx_data *data = CONTAINER_OF(work, struct iqs5xx_data, work);
     const struct device *dev = data->dev;
     const struct iqs5xx_config *config = dev->config;
-    uint8_t sys_info_0, sys_info_1, gesture_events_0, gesture_events_1, num_fingers;
+    uint8_t sys_info_0, sys_info_1, gesture_events_0, gesture_events_1;
+    int16_t rel_x, rel_y;
     int ret;
 
-    // Read system info registers.
-    ret = iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_INFO_0, &sys_info_0);
+    /*
+     * Single burst read of all per-event status + relative-coordinate
+     * registers (0x000D..0x0015, 9 bytes). Chip auto-increments the
+     * register pointer within a comm window. Order on the wire:
+     *
+     *   buf[0] 0x000D GESTURE_EVENTS_0
+     *   buf[1] 0x000E GESTURE_EVENTS_1
+     *   buf[2] 0x000F SYSTEM_INFO_0
+     *   buf[3] 0x0010 SYSTEM_INFO_1
+     *   buf[4] 0x0011 NUM_FINGERS
+     *   buf[5] 0x0012 REL_X high byte
+     *   buf[6] 0x0013 REL_X low byte
+     *   buf[7] 0x0014 REL_Y high byte
+     *   buf[8] 0x0015 REL_Y low byte
+     *
+     * Replaces 6 separate i2c_write_read_dt calls. Saves ~5 START/RESTART
+     * overheads per RDY cycle and shortens time-in-work-handler — the
+     * direct cause of coalesced/missed RDY events that show up as jittery
+     * tracking and "straight line" gaps where multiple samples were lost.
+     *
+     * SHOW_RESET is checked AFTER the burst so we still get a clean ack
+     * path on chip-reset signaling — buf contents are nonsense in that
+     * state but we just discard them and ack.
+     */
+    uint8_t buf[9];
+    ret = iqs5xx_read_burst(dev, IQS5XX_GESTURE_EVENTS_0, buf, sizeof(buf));
     if (ret < 0) {
-        LOG_ERR("Failed to read system info 0: %d", ret);
+        LOG_ERR("Failed burst read of event registers: %d", ret);
         goto end_comm;
     }
+    gesture_events_0 = buf[0];
+    gesture_events_1 = buf[1];
+    sys_info_0 = buf[2];
+    sys_info_1 = buf[3];
+    /* buf[4] = NUM_FINGERS — read but not currently consumed. */
+    rel_x = (int16_t)((buf[5] << 8) | buf[6]);
+    rel_y = (int16_t)((buf[7] << 8) | buf[8]);
 
-    ret = iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_INFO_1, &sys_info_1);
-    if (ret < 0) {
-        LOG_ERR("Failed to read system info 1: %d", ret);
-        goto end_comm;
-    }
-
-    ret = iqs5xx_read_reg8(dev, IQS5XX_GESTURE_EVENTS_0, &gesture_events_0);
-    if (ret < 0) {
-        LOG_ERR("Failed to read gesture events: %d", ret);
-        goto end_comm;
-    }
-
-    ret = iqs5xx_read_reg8(dev, IQS5XX_GESTURE_EVENTS_1, &gesture_events_1);
-    if (ret < 0) {
-        LOG_ERR("Failed to read gesture events 1: %d", ret);
-        goto end_comm;
-    }
-
-    // Handle reset indication.
     if (sys_info_0 & IQS5XX_SHOW_RESET) {
-        LOG_INF("Device reset detected");
-        // Acknowledge reset.
+        LOG_INF("Device reset detected, sending ACK_RESET");
         iqs5xx_write_reg8(dev, IQS5XX_SYSTEM_CONTROL_0, IQS5XX_ACK_RESET);
         goto end_comm;
+    }
+
+    /*
+     * RR_MISSED is the chip's own "I had a sample ready but the host
+     * didn't read in time" indicator. Log when it fires so we can see if
+     * tracking jank correlates with chip-side drops vs MCU-side stalls.
+     * Should be rare in steady state; non-rare = report rate too high
+     * for the I2C+work-queue path or BLE backpressure.
+     */
+    if (sys_info_1 & IQS5XX_RR_MISSED) {
+        LOG_WRN("Chip reports RR_MISSED — sample dropped");
     }
 
     bool tp_movement = (sys_info_1 & IQS5XX_TP_MOVEMENT) != 0;
@@ -139,20 +236,7 @@ static void iqs5xx_work_handler(struct k_work *work) {
     bool hold_became_active = (gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && !data->active_hold;
     bool hold_released = !(gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && data->active_hold;
 
-    int16_t rel_x, rel_y;
-    if (tp_movement || scroll) {
-        ret = iqs5xx_read_reg16(dev, IQS5XX_REL_X, (uint16_t *)&rel_x);
-        if (ret < 0) {
-            LOG_ERR("Failed to read relative X: %d", ret);
-            goto end_comm;
-        }
-
-        ret = iqs5xx_read_reg16(dev, IQS5XX_REL_Y, (uint16_t *)&rel_y);
-        if (ret < 0) {
-            LOG_ERR("Failed to read relative Y: %d", ret);
-            goto end_comm;
-        }
-    }
+    /* rel_x/rel_y already pulled in the burst read above. */
 
     // Handle movement and gestures.
     //
@@ -209,12 +293,6 @@ static void iqs5xx_work_handler(struct k_work *work) {
             goto end_comm;
         }
     } else if (tp_movement) {
-        ret = iqs5xx_read_reg8(dev, IQS5XX_NUM_FINGERS, &num_fingers);
-        if (ret < 0) {
-            LOG_ERR("Failed to read number of fingers: %d", ret);
-            goto end_comm;
-        }
-
         if (rel_x != 0 || rel_y != 0) {
             input_report_rel(dev, INPUT_REL_X, rel_x, false, K_FOREVER);
             input_report_rel(dev, INPUT_REL_Y, rel_y, true, K_FOREVER);
@@ -237,6 +315,49 @@ static int iqs5xx_setup_device(const struct device *dev) {
     const struct iqs5xx_config *config = dev->config;
     int ret;
 
+    // ACK any pending reset signal first.
+    //
+    // After the NRST drive in iqs5xx_init (or any chip-side reset event),
+    // the chip raises SHOW_RESET (bit 7 of SYS_INFO_0) and continues
+    // firing RDY interrupts until the host acknowledges the reset by
+    // writing ACK_RESET (bit 7 of SYSTEM_CONTROL_0 / register 0x0431).
+    // Without this ack, the chip floods RDY events at high rate, the
+    // work queue saturates, and BLE split forwarding starves — whole
+    // keyboard appears to lock up. stelmakhdigital's TPS43 driver does
+    // this handshake; AYM1607 had the ack write only inside the work
+    // handler AFTER several register reads, so any read NACK skipped
+    // it. We do it unconditionally first thing here. If chip wasn't
+    // actually reset, the write is harmless (datasheet says ACK_RESET
+    // bit is self-clearing).
+    ret = iqs5xx_write_reg8(dev, IQS5XX_SYSTEM_CONTROL_0, IQS5XX_ACK_RESET);
+    if (ret < 0) {
+        LOG_ERR("Failed to ACK_RESET at setup: %d", ret);
+        return ret;
+    }
+    k_msleep(10);
+
+    // Clear SETUP_COMPLETE before any other config writes.
+    //
+    // The IQS5xx series treats register writes as advisory once SETUP_COMPLETE
+    // is set: the chip continues using whatever configuration was active when
+    // the bit was set, ignoring subsequent writes. On a fast power-cycle (e.g.
+    // brief USB unplug/replug, MCU reset without full chip POR) the chip can
+    // wake with SETUP_COMPLETE retained from the previous session. Without
+    // clearing it first, any config writes done here — including XY_CONFIG_0
+    // (flip-x/flip-y/switch-xy) — silently no-op on the chip. Result: cursor
+    // axes can come up wrong despite firmware being correct, and only a long
+    // (10s+) full power cycle restores expected behavior.
+    //
+    // Writing 0 to SYSTEM_CONFIG_0 first guarantees the chip is in
+    // configuration mode regardless of prior state. ~10ms settle gives the
+    // chip time to acknowledge the mode change before subsequent writes.
+    ret = iqs5xx_write_reg8(dev, IQS5XX_SYSTEM_CONFIG_0, 0);
+    if (ret < 0) {
+        LOG_ERR("Failed to clear SETUP_COMPLETE: %d", ret);
+        return ret;
+    }
+    k_msleep(10);
+
     // Enable event mode and trackpad events.
     ret = iqs5xx_write_reg8(dev, IQS5XX_SYSTEM_CONFIG_1,
                             IQS5XX_EVENT_MODE | IQS5XX_TP_EVENT | IQS5XX_GESTURE_EVENT);
@@ -255,6 +376,15 @@ static int iqs5xx_setup_device(const struct device *dev) {
     if (ret < 0) {
         LOG_ERR("Failed to set bottom stationary threshold: %d", ret);
         return ret;
+    }
+
+    /* Active-mode report rate. Skipped when 0 to preserve chip default. */
+    if (config->report_rate_active_ms > 0) {
+        ret = iqs5xx_write_reg16(dev, IQS5XX_REPORT_RATE_ACTIVE, config->report_rate_active_ms);
+        if (ret < 0) {
+            LOG_ERR("Failed to set active report rate: %d", ret);
+            return ret;
+        }
     }
 
     // TODO: Expose these through dts bindings.
@@ -353,10 +483,19 @@ static int iqs5xx_init(const struct device *dev) {
         }
 
         // Reset the device.
+        // Hold NRST asserted for 10ms (datasheet specifies >=150us; 10ms is
+        // generous and matches stelmakhdigital's TPS43 driver).
+        // Then release and wait 250ms for the chip's internal ATI calibration
+        // to complete. The IQS572 datasheet specifies ATI takes ~150ms in
+        // worst case; the previous 10ms wait was below this and caused
+        // setup_device writes to fire during the chip's ATI window where
+        // they could be NACKed silently. With the I2C retry helpers above,
+        // shorter waits would also work, but a generous wait avoids
+        // burning retry attempts during the deterministic ATI period.
         gpio_pin_set_dt(&config->reset_gpio, 1);
-        k_msleep(1);
-        gpio_pin_set_dt(&config->reset_gpio, 0);
         k_msleep(10);
+        gpio_pin_set_dt(&config->reset_gpio, 0);
+        k_msleep(250);
     }
 
     // Configure RDY GPIO.
@@ -419,6 +558,7 @@ static int iqs5xx_init(const struct device *dev) {
         .flip_y = DT_INST_PROP(n, flip_y),                                                         \
         .bottom_beta = DT_INST_PROP_OR(n, bottom_beta, 5),                                         \
         .stationary_threshold = DT_INST_PROP_OR(n, stationary_threshold, 5),                       \
+        .report_rate_active_ms = DT_INST_PROP_OR(n, report_rate_active_ms, 10),                    \
     };                                                                                             \
     DEVICE_DT_INST_DEFINE(n, iqs5xx_init, NULL, &iqs5xx_data_##n, &iqs5xx_config_##n, POST_KERNEL, \
                           CONFIG_INPUT_INIT_PRIORITY, NULL);
