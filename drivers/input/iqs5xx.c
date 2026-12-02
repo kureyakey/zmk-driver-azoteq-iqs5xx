@@ -247,6 +247,8 @@ static bool iqs5xx_handle_three_finger_swipe(struct iqs5xx_data *data, uint8_t n
                         (abs_delta_y >= threshold_y) && (abs_delta_y * 2 >= abs_delta_x * 3);
 
     if (!horizontal_hit && !vertical_hit) {
+        LOG_INF("3F swipe below threshold: dx=%d dy=%d th_x=%u th_y=%u",
+                delta_x, delta_y, threshold_x, threshold_y);
         return true;
     }
 
@@ -259,6 +261,8 @@ static bool iqs5xx_handle_three_finger_swipe(struct iqs5xx_data *data, uint8_t n
                            : IQS5XX_THREE_FINGER_SWIPE_DOWN_CODE;
     }
 
+    LOG_INF("3F swipe fired: code=%u dx=%d dy=%d (x_res=%u y_res=%u)",
+            code, delta_x, delta_y, data->x_resolution, data->y_resolution);
     input_report_key(data->dev, code, 1, true, K_FOREVER);
     input_report_key(data->dev, code, 0, true, K_FOREVER);
     data->three_finger_swipe_triggered = true;
@@ -282,6 +286,7 @@ static bool iqs5xx_handle_three_finger_tap(struct iqs5xx_data *data, uint8_t num
             data->three_finger_tap_start_ms = now_ms;
             data->three_finger_start_x = iqs5xx_three_finger_centroid(finger_x);
             data->three_finger_start_y = iqs5xx_three_finger_centroid(finger_y);
+            LOG_INF("3F tap candidate start at %lld ms", now_ms);
         } else {
             int32_t dx = (int32_t)iqs5xx_three_finger_centroid(finger_x) -
                          data->three_finger_start_x;
@@ -297,6 +302,8 @@ static bool iqs5xx_handle_three_finger_tap(struct iqs5xx_data *data, uint8_t num
             uint32_t abs_dy = dy < 0 ? (uint32_t)-dy : (uint32_t)dy;
             if (abs_dx > max_travel || abs_dy > max_travel ||
                 (now_ms - data->three_finger_tap_start_ms) > IQS5XX_THREE_FINGER_TAP_MAX_MS) {
+                LOG_INF("3F tap cancelled: dx=%d dy=%d max=%u dt=%lld",
+                        dx, dy, max_travel, (now_ms - data->three_finger_tap_start_ms));
                 data->three_finger_tap_candidate = false;
             }
         }
@@ -305,6 +312,9 @@ static bool iqs5xx_handle_three_finger_tap(struct iqs5xx_data *data, uint8_t num
 
     if (num_fingers == 0 && data->three_finger_tap_candidate) {
         data->three_finger_tap_candidate = false;
+        LOG_INF("3F tap release: dt=%lld swipe_trig=%d",
+                (now_ms - data->three_finger_tap_start_ms),
+                data->three_finger_swipe_triggered);
         if ((now_ms - data->three_finger_tap_start_ms) <= IQS5XX_THREE_FINGER_TAP_MAX_MS &&
             !data->three_finger_swipe_triggered) {
             LOG_INF("Three-finger tap detected, sending button code %u",
