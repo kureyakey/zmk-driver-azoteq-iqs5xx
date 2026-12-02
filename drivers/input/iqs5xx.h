@@ -137,6 +137,10 @@ struct iqs5xx_config {
     bool natural_scroll_x;
     bool natural_scroll_y;
 
+    // Zoom configuration.
+    bool zoom;
+    int16_t zoom_sensitivity;
+
     // Axes configuration.
     bool switch_xy;
     bool flip_x;
