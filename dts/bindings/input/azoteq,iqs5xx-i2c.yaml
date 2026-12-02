@@ -4,3 +4,8 @@ description: |
 compatible: "azoteq,iqs5xx"
 
 include: ["i2c-device.yaml", "azoteq,iqs5xx-common.yaml"]
+
+properties:
+  three-finger-tap:
+    type: boolean
+    description: Enable software-detected three-finger tap gesture.
