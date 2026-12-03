@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 2025 Mariano Uvalle
- * SPDX-License-Identifier: MIT
+- Copyright (c) 2025 Mariano Uvalle
+- SPDX-License-Identifier: MIT
  */
 
 #define DT_DRV_COMPAT azoteq_iqs5xx
@@ -19,13 +19,13 @@
 LOG_MODULE_REGISTER(iqs5xx, CONFIG_INPUT_LOG_LEVEL);
 
 /*
- * Number of I2C retry attempts and inter-attempt backoff.
- * Mirrors the Linux kernel iqs5xx driver's pattern (drivers/input/touchscreen/iqs5xx.c
- * IQS5XX_NUM_RETRIES = 10). Reason from the Linux comment: the IQS5xx chip's
- * comm-window protocol means the first I2C transaction outside an open window
- * can fail; the chip then clock-stretches/recovers and accepts the next attempt.
- * Without retry, isolated NACKs cause silent config failures (e.g. flip-x not
- * landing) on fast power cycles where the comm window timing is unfavorable.
+- Number of I2C retry attempts and inter-attempt backoff.
+- Mirrors the Linux kernel iqs5xx driver's pattern (drivers/input/touchscreen/iqs5xx.c
+- IQS5XX_NUM_RETRIES = 10). Reason from the Linux comment: the IQS5xx chip's
+- comm-window protocol means the first I2C transaction outside an open window
+- can fail; the chip then clock-stretches/recovers and accepts the next attempt.
+- Without retry, isolated NACKs cause silent config failures (e.g. flip-x not
+- landing) on fast power cycles where the comm window timing is unfavorable.
  */
 #define IQS5XX_I2C_RETRIES 10
 #define IQS5XX_I2C_RETRY_BACKOFF_US 350
@@ -38,6 +38,10 @@ LOG_MODULE_REGISTER(iqs5xx, CONFIG_INPUT_LOG_LEVEL);
 #define IQS5XX_THREE_FINGER_TAP_CODE MIDDLE_BUTTON_CODE
 #define IQS5XX_THREE_FINGER_TAP_MAX_MS 250
 #define IQS5XX_THREE_FINGER_TAP_MAX_TRAVEL_PERCENT 10
+
+#define IQS5XX_TWO_FINGER_SWIPE_LEFT_CODE INPUT_BTN_3
+#define IQS5XX_TWO_FINGER_SWIPE_RIGHT_CODE INPUT_BTN_4
+#define IQS5XX_TWO_FINGER_SWIPE_THRESHOLD_PERCENT 14
 
 static int iqs5xx_i2c_write_with_retry(const struct device *dev,
                                        const uint8_t *buf, size_t len) {
@@ -69,13 +73,13 @@ static int iqs5xx_i2c_write_read_with_retry(const struct device *dev,
 }
 
 /*
- * Reads do NOT use retry. Runtime work-handler reads are expected to
- * occasionally NACK at end-of-comm-window — the driver handles this by
- * jumping to end_comm and waiting for the next RDY interrupt. Retrying
- * here would burn ~2.5ms per failed read, saturating the work queue
- * during chip transient states (e.g. post-fast-power-cycle ATI) and
- * causing the cursor to stop responding entirely. Single-shot reads
- * preserve the driver's intended fail-fast behavior.
+- Reads do NOT use retry. Runtime work-handler reads are expected to
+- occasionally NACK at end-of-comm-window — the driver handles this by
+- jumping to end_comm and waiting for the next RDY interrupt. Retrying
+- here would burn ~2.5ms per failed read, saturating the work queue
+- during chip transient states (e.g. post-fast-power-cycle ATI) and
+- causing the cursor to stop responding entirely. Single-shot reads
+- preserve the driver's intended fail-fast behavior.
  */
 static int iqs5xx_read_reg16(const struct device *dev, uint16_t reg, uint16_t *val) {
     const struct iqs5xx_config *config = dev->config;
@@ -100,15 +104,15 @@ static int iqs5xx_read_reg8(const struct device *dev, uint16_t reg, uint8_t *val
 }
 
 /*
- * Burst read N bytes starting at `reg`. The IQS5xx auto-increments the
- * register address within a comm window, so a single i2c_write_read_dt
- * pulls a contiguous block. Used in the work handler to read all per-event
- * status + relative-coordinate registers in one transaction instead of 6
- * separate reads — cuts I2C-on-the-wire time substantially and, more
- * importantly, eliminates per-transaction START/RESTART overhead. Less
- * time spent in the work handler = fewer coalesced/missed RDY events =
- * smoother tracking. Single-shot, no retry — same fail-fast philosophy
- * as the per-register reads.
+- Burst read N bytes starting at `reg`. The IQS5xx auto-increments the
+- register address within a comm window, so a single i2c_write_read_dt
+- pulls a contiguous block. Used in the work handler to read all per-event
+- status + relative-coordinate registers in one transaction instead of 6
+- separate reads — cuts I2C-on-the-wire time substantially and, more
+- importantly, eliminates per-transaction START/RESTART overhead. Less
+- time spent in the work handler = fewer coalesced/missed RDY events =
+- smoother tracking. Single-shot, no retry — same fail-fast philosophy
+- as the per-register reads.
  */
 static int iqs5xx_read_burst(const struct device *dev, uint16_t reg, uint8_t *buf, size_t len) {
     const struct iqs5xx_config *config = dev->config;
@@ -118,10 +122,10 @@ static int iqs5xx_read_burst(const struct device *dev, uint16_t reg, uint8_t *bu
 }
 
 /*
- * Writes DO use retry. Setup_device writes happen once at init and the
- * comm-window-timing NACK they may hit benefits from a few retries to
- * survive a transient closed window. The wasted time on failure is
- * absorbed in the one-time init path, not the runtime hot loop.
+- Writes DO use retry. Setup_device writes happen once at init and the
+- comm-window-timing NACK they may hit benefits from a few retries to
+- survive a transient closed window. The wasted time on failure is
+- absorbed in the one-time init path, not the runtime hot loop.
  */
 static int iqs5xx_write_reg16(const struct device *dev, uint16_t reg, uint16_t val) {
     uint8_t buf[4] = {reg >> 8, reg & 0xFF, val >> 8, val & 0xFF};
@@ -137,7 +141,7 @@ static int iqs5xx_write_reg8(const struct device *dev, uint16_t reg, uint8_t val
 
 static int iqs5xx_end_comm_window(const struct device *dev) {
     /* End-comm window deliberately NACKs by chip-protocol design — don't
-     * retry, just send once. Driver callers ignore the return value. */
+- retry, just send once. Driver callers ignore the return value. */
     const struct iqs5xx_config *config = dev->config;
     uint8_t buf[3] = {IQS5XX_END_COMM_WINDOW >> 8, IQS5XX_END_COMM_WINDOW & 0xFF, 0x00};
 
@@ -174,6 +178,80 @@ static void iqs5xx_release_all_buttons(struct iqs5xx_data *data) {
 
 static uint16_t iqs5xx_three_finger_centroid(const uint16_t positions[3]) {
     return ((uint32_t)positions[0] + positions[1] + positions[2]) / 3;
+}
+
+static uint16_t iqs5xx_two_finger_centroid(const uint16_t positions[2]) {
+    return ((uint32_t)positions[0] + positions[1]) / 2;
+}
+
+static bool iqs5xx_handle_two_finger_swipe(struct iqs5xx_data *data, uint8_t num_fingers,
+                                           const uint16_t finger_x[2],
+                                           const uint16_t finger_y[2]) {
+    const struct iqs5xx_config *config = data->dev->config;
+
+    if (data->x_resolution == 0) {
+        return false;
+    }
+
+    if (num_fingers != 2) {
+        data->two_finger_session_active = false;
+        data->two_finger_swipe_triggered = false;
+        return false;
+    }
+
+    uint16_t cur_x = iqs5xx_two_finger_centroid(finger_x);
+    uint16_t cur_y = iqs5xx_two_finger_centroid(finger_y);
+
+    if (!data->two_finger_session_active) {
+        data->two_finger_session_active = true;
+        data->two_finger_swipe_triggered = false;
+        data->two_finger_start_x = cur_x;
+        data->two_finger_start_y = cur_y;
+        return false;
+    }
+
+    if (data->two_finger_swipe_triggered) {
+        data->scroll_x_acc = 0;
+        data->scroll_y_acc = 0;
+        return true;
+    }
+
+    int32_t delta_x = (int32_t)cur_x - (int32_t)data->two_finger_start_x;
+    int32_t delta_y = (int32_t)cur_y - (int32_t)data->two_finger_start_y;
+    if (config->three_finger_swipe_invert_x) {
+        delta_x = -delta_x;
+    }
+    if (config->three_finger_swipe_invert_y) {
+        delta_y = -delta_y;
+    }
+
+    uint32_t abs_delta_x = delta_x < 0 ? (uint32_t)-delta_x : (uint32_t)delta_x;
+    uint32_t abs_delta_y = delta_y < 0 ? (uint32_t)-delta_y : (uint32_t)delta_y;
+
+    uint16_t threshold_x =
+        ((uint32_t)data->x_resolution * IQS5XX_TWO_FINGER_SWIPE_THRESHOLD_PERCENT) / 100;
+    if (threshold_x == 0) {
+        threshold_x = 1;
+    }
+
+    /* 横方向が閾値を超え、かつ縦方向より十分大きい場合のみ「戻る・進む」として発火 */
+    if (abs_delta_x >= threshold_x && (abs_delta_x * 2 >= abs_delta_y * 3)) {
+        uint16_t code = delta_x < 0 ? IQS5XX_TWO_FINGER_SWIPE_LEFT_CODE
+                                  : IQS5XX_TWO_FINGER_SWIPE_RIGHT_CODE;
+
+        LOG_INF("2F swipe fired: code=%u dx=%d dy=%d th_x=%u",
+                code, delta_x, delta_y, threshold_x);
+        data->two_finger_swipe_triggered = true;
+        data->scroll_x_acc = 0;
+        data->scroll_y_acc = 0;
+
+        input_report_key(data->dev, code, 1, true, K_FOREVER);
+        k_msleep(30);
+        input_report_key(data->dev, code, 0, true, K_FOREVER);
+        return true;
+    }
+
+    return false;
 }
 
 static bool iqs5xx_handle_three_finger_swipe(struct iqs5xx_data *data, uint8_t num_fingers,
@@ -343,7 +421,7 @@ static void iqs5xx_work_handler(struct k_work *work) {
     uint16_t finger_y[3] = {0};
     int ret;
 
-    bool need_multitouch_burst = config->three_finger_swipe || config->three_finger_tap;
+    bool need_multitouch_burst = true;
     uint8_t buf[IQS5XX_THREE_FINGER_BURST_SIZE];
     size_t burst_size = need_multitouch_burst ? IQS5XX_THREE_FINGER_BURST_SIZE
                                               : IQS5XX_POINTER_BURST_SIZE;
@@ -370,6 +448,8 @@ static void iqs5xx_work_handler(struct k_work *work) {
 
     if (sys_info_0 & IQS5XX_SHOW_RESET) {
         LOG_INF("Device reset detected, sending ACK_RESET");
+        data->two_finger_session_active = false;
+        data->two_finger_swipe_triggered = false;
         data->three_finger_session_active = false;
         data->three_finger_swipe_triggered = false;
         data->three_finger_tap_candidate = false;
@@ -394,9 +474,12 @@ static void iqs5xx_work_handler(struct k_work *work) {
         goto end_comm;
     }
 
+    bool two_finger_swipe_handled =
+        iqs5xx_handle_two_finger_swipe(data, num_fingers, finger_x, finger_y);
+
     bool tp_movement = (sys_info_1 & IQS5XX_TP_MOVEMENT) != 0;
-    bool scroll = (gesture_events_1 & IQS5XX_SCROLL) != 0;
-    bool zoom = (gesture_events_1 & IQS5XX_ZOOM) != 0;
+    bool scroll = !two_finger_swipe_handled && ((gesture_events_1 & IQS5XX_SCROLL) != 0);
+    bool zoom = !two_finger_swipe_handled && ((gesture_events_1 & IQS5XX_ZOOM) != 0);
     if (!scroll) {
         data->scroll_x_acc = 0;
         data->scroll_y_acc = 0;
@@ -466,7 +549,7 @@ static void iqs5xx_work_handler(struct k_work *work) {
             input_report_rel(dev, INPUT_REL_MISC, zoom_delta, true, K_FOREVER);
         }
         goto end_comm;
-    } else if (tp_movement) {
+    } else if (!two_finger_swipe_handled && tp_movement) {
         if (rel_x != 0 || rel_y != 0) {
             input_report_rel(dev, INPUT_REL_X, rel_x, false, K_FOREVER);
             input_report_rel(dev, INPUT_REL_Y, rel_y, true, K_FOREVER);
@@ -562,24 +645,23 @@ static int iqs5xx_setup_device(const struct device *dev) {
         return ret;
     }
 
-    if (config->three_finger_swipe || config->three_finger_tap) {
-        ret = iqs5xx_read_reg16(dev, IQS5XX_X_RESOLUTION, &data->x_resolution);
-        if (ret < 0) {
-            LOG_ERR("Failed to read X resolution for three-finger gesture: %d", ret);
-            return ret;
-        }
+    ret = iqs5xx_read_reg16(dev, IQS5XX_X_RESOLUTION, &data->x_resolution);
+    if (ret < 0) {
+        LOG_ERR("Failed to read X resolution: %d", ret);
+        return ret;
+    }
 
-        ret = iqs5xx_read_reg16(dev, IQS5XX_Y_RESOLUTION, &data->y_resolution);
-        if (ret < 0) {
-            LOG_ERR("Failed to read Y resolution for three-finger gesture: %d", ret);
-            return ret;
-        }
+    ret = iqs5xx_read_reg16(dev, IQS5XX_Y_RESOLUTION, &data->y_resolution);
+    if (ret < 0) {
+        LOG_ERR("Failed to read Y resolution: %d", ret);
+        return ret;
+    }
 
-        ret = iqs5xx_write_reg8(dev, IQS5XX_MAX_MULTITOUCHES, 3);
-        if (ret < 0) {
-            LOG_ERR("Failed to enable three simultaneous touches: %d", ret);
-            return ret;
-        }
+    uint8_t max_touches = (config->three_finger_swipe || config->three_finger_tap) ? 3 : 2;
+    ret = iqs5xx_write_reg8(dev, IQS5XX_MAX_MULTITOUCHES, max_touches);
+    if (ret < 0) {
+        LOG_ERR("Failed to configure max multitouches (%u): %d", max_touches, ret);
+        return ret;
     }
 
     uint8_t xy_config = 0;
