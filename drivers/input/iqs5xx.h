@@ -168,6 +168,10 @@ struct iqs5xx_data {
     // Flag to indicate if the button was pressed in a previous cycle.
     uint8_t buttons_pressed;
     bool active_hold;
+    bool two_finger_session_active;
+    bool two_finger_swipe_triggered;
+    uint16_t two_finger_start_x;
+    uint16_t two_finger_start_y;
     bool three_finger_session_active;
     bool three_finger_swipe_triggered;
     bool three_finger_tap_candidate;
