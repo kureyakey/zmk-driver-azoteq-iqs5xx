@@ -271,8 +271,8 @@ static bool iqs5xx_handle_three_finger_swipe(struct iqs5xx_data *data, uint8_t n
 }
 
 static bool iqs5xx_handle_three_finger_tap(struct iqs5xx_data *data, uint8_t num_fingers,
-                                           const uint16_t finger_x[3],
-                                           const uint16_t finger_y[3]) {
+                                           const uint16_t finger_x[1],
+                                           const uint16_t finger_y[1]) {
     const struct iqs5xx_config *config = data->dev->config;
 
     if (!config->three_finger_tap || data->x_resolution == 0) {
